@@ -4,17 +4,15 @@
 
 VS Code [reshuffled its Windows install layout in 1.109.0](https://code.visualstudio.com/updates/v1_109) ("Redesigned installation layout for Windows"). Resource files now sit at `<install>\<hash>\resources\app\resources\win32\code_*.png`, and that hash is regenerated on every update.
 
-`Code.VisualElementsManifest.xml` keeps pointing at the previous hash, so Windows can't find the icons when it draws the Start Menu tile and falls back to the generic placeholder. The same wiring breaks file-association icons in File Explorer.
+Early builds shipped a `Code.VisualElementsManifest.xml` with incorrect paths to the tile images. VS Code fixed the packaging bug in 1.112.0. [Upstream fix](https://github.com/microsoft/vscode/pull/300685)
 
-It's been broken since 1.109.0 and still reproduces on 1.116+ as of 2026-05-07 (see #311174 below). Each major release tends to bring it back.
+The tile can still go blank after an update. On Windows 10 22H2 with VS Code 1.150.0 (User Setup), both PNGs in the manifest existed, but Windows Shell still pointed to the previous build's deleted directory. Updating the Start Menu shortcut's last-write time made the Shell resolve both the 70×70 and 150×150 images from the current build. [Community reports](https://github.com/microsoft/vscode/issues/322323)
 
 ## How it works
 
-1. Find the current hash directory under the install root -- a hex-named folder holding both `code_150x150.png` and `code_70x70.png`.
-2. Rewrite `Square150x150Logo` and `Square70x70Logo` in `Code.VisualElementsManifest.xml` to point at `<hash>\resources\app\resources\win32\code_*.png`, dropping a `*.bak.yyyyMMddHHmmss` next to the original first.
-3. (Optional) Tweak the shortcut's `Description` -- that prods the shell into re-reading the manifest, refreshing the tile straight away.
-
-It's idempotent: when the manifest is already correct, step 2 is a no-op and only the shortcut comment gets touched.
+1. Find the version directory under the install root that contains both `code_150x150.png` and `code_70x70.png`. If several match, the script warns and uses the most recently modified one.
+2. If the manifest paths differ, back up `Code.VisualElementsManifest.xml` to `*.bak.yyyyMMddHHmmss`, then update `Square150x150Logo` and `Square70x70Logo` to point at the two PNGs.
+3. Refresh the matching Start Menu shortcut's last-write time so Windows re-reads the tile manifest. This preserves the shortcut's contents, including its target and comment. Use `-SkipShortcutRefresh` to skip this step.
 
 ## Usage
 
@@ -39,8 +37,33 @@ A system-wide install (`C:\Program Files\Microsoft VS Code`) needs an elevated P
 | `-SkipShortcutRefresh` | Touch the manifest only; leave Start Menu shortcuts alone.   |
 | `-WhatIf` / `-Verbose` | Standard `CmdletBinding(SupportsShouldProcess)` switches.    |
 
+### Check which images Windows is using
+
+For stable VS Code on Windows 10, run this in PowerShell before and after the repair. Compare the two paths with the entries in `Code.VisualElementsManifest.xml` next to `Code.exe`. Relative paths are resolved from that installation directory.
+
+```powershell
+$shell = New-Object -ComObject Shell.Application
+$tile = $shell.Namespace('shell:AppsFolder').ParseName('Microsoft.VisualStudioCode')
+$tile.ExtendedProperty('System.Tile.Square70x70LogoPath')
+$tile.ExtendedProperty('System.Tile.Square150x150LogoPath')
+```
+
+## Workaround for future updates
+
+If the tile repeatedly goes blank on Windows 10 with **VS Code User Setup**, you can change how the built-in updater installs new versions. In VS Code, run **Preferences: Open User Settings (JSON)** and add the following property to the existing settings object.
+
+```json
+{
+    "update.enableWindowsBackgroundUpdates": false
+}
+```
+
+With the default update mode, VS Code still checks for and downloads updates automatically. When you restart to update, the regular installer runs and recreates the Start Menu shortcut. That restart can take longer. In 1.150.0 the background installer skips an existing shortcut, which can leave Windows using the previous build's tile paths. This workaround follows the installer code. Its effect on the tile across the next upgrade still needs verification. [Update service](https://github.com/microsoft/vscode/blob/c1c08d4bc39acf595a956a93846b9cd257d466af/src/vs/platform/update/electron-main/updateService.win32.ts#L326-L331) · [Installer shortcut rule](https://github.com/microsoft/vscode/blob/c1c08d4bc39acf595a956a93846b9cd257d466af/build/win32/code.iss#L1539-L1542)
+
+If you use Settings Sync and want this change only on this computer, add `"update.enableWindowsBackgroundUpdates"` to your `settingsSync.ignoredSettings` array, keeping any existing entries. To restore the default behavior, remove the background-update setting and the ignore entry you added. [Settings Sync](https://code.visualstudio.com/docs/configure/settings-sync#_configure-synced-data)
+
 ## References
 
-- Original diagnosis by [@mercury233](https://github.com/mercury233) in [microsoft/vscode#293098](https://github.com/microsoft/vscode/issues/293098). This repo just wraps that comment up as a script, with a backup, idempotency, `-WhatIf` support, and an admin pre-check on top.
-- [microsoft/vscode#295465](https://github.com/microsoft/vscode/issues/295465). File Explorer's association icons break for the same reason; the issue body has the clearest description of the hash directory layout.
-- [microsoft/vscode#311174](https://github.com/microsoft/vscode/issues/311174). Still reproducing on 1.116.0; tile and desktop icons go missing after each auto-update.
+- Original diagnosis and shortcut refresh by [@mercury233](https://github.com/mercury233) in [microsoft/vscode#293098](https://github.com/microsoft/vscode/issues/293098).
+- File association icons in Explorer also use files under the version directory. [microsoft/vscode#295465](https://github.com/microsoft/vscode/issues/295465)
+- Upstream tracking issue for missing icons after updates. [microsoft/vscode#311174](https://github.com/microsoft/vscode/issues/311174)

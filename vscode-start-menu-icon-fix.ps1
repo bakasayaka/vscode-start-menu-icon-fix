@@ -80,16 +80,16 @@ function Update-VisualElementsManifest {
 
     $current150 = $visualElements.GetAttribute("Square150x150Logo")
     $current70 = $visualElements.GetAttribute("Square70x70Logo")
-    $changed = ($current150 -ne $new150) -or ($current70 -ne $new70)
-
+    $changed = $false
     $backupPath = $null
-    if ($changed) {
-        $backupPath = "$manifestPath.bak.$(Get-Date -Format 'yyyyMMddHHmmss')"
+    if (($current150 -ne $new150) -or ($current70 -ne $new70)) {
         if ($PSCmdlet.ShouldProcess($manifestPath, "Create backup and update Square150x150Logo/Square70x70Logo")) {
+            $backupPath = "$manifestPath.bak.$(Get-Date -Format 'yyyyMMddHHmmss')"
             Copy-Item -LiteralPath $manifestPath -Destination $backupPath -Force
             $visualElements.SetAttribute("Square150x150Logo", $new150)
             $visualElements.SetAttribute("Square70x70Logo", $new70)
             $xml.Save($manifestPath)
+            $changed = $true
         }
     }
 
@@ -97,12 +97,12 @@ function Update-VisualElementsManifest {
         ManifestPath = $manifestPath
         BackupPath   = $backupPath
         Changed      = $changed
-        Square150    = $new150
-        Square70     = $new70
+        Square150    = $visualElements.GetAttribute("Square150x150Logo")
+        Square70     = $visualElements.GetAttribute("Square70x70Logo")
     }
 }
 
-function Update-VSCodeShortcutComment {
+function Update-VSCodeShortcutTimestamp {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param([string]$CodeExePath)
 
@@ -136,10 +136,7 @@ function Update-VSCodeShortcutComment {
 
             $resolvedTarget = [System.IO.Path]::GetFullPath($shortcut.TargetPath)
             if ($resolvedTarget -ieq $CodeExePath) {
-                $targetShortcut = [pscustomobject]@{
-                    FilePath = $shortcutFile.FullName
-                    Shortcut = $shortcut
-                }
+                $targetShortcut = $shortcutFile
                 break
             }
         }
@@ -152,20 +149,16 @@ function Update-VSCodeShortcutComment {
         throw "Could not find a Start Menu shortcut that targets: $CodeExePath"
     }
 
-    $newComment = "VS Code icon refresh $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
-    $oldComment = $targetShortcut.Shortcut.Description
-
-    if ($PSCmdlet.ShouldProcess($targetShortcut.FilePath, "Update shortcut comment")) {
-        $targetShortcut.Shortcut.Description = $newComment
-        $targetShortcut.Shortcut.Save()
+    $refresh = $PSCmdlet.ShouldProcess($targetShortcut.FullName, "Update shortcut timestamp to refresh the Start Menu tile")
+    if ($refresh) {
+        $targetShortcut.LastWriteTimeUtc = [DateTime]::UtcNow
     }
 
     [System.Runtime.InteropServices.Marshal]::ReleaseComObject($wsh) | Out-Null
 
     return [pscustomobject]@{
-        ShortcutPath = $targetShortcut.FilePath
-        OldComment   = $oldComment
-        NewComment   = $newComment
+        ShortcutPath = $targetShortcut.FullName
+        Refreshed    = $refresh
     }
 }
 
@@ -184,7 +177,7 @@ $manifestResult = Update-VisualElementsManifest -RootDir $resolvedInstallDir -Ha
 
 $shortcutResult = $null
 if (-not $SkipShortcutRefresh) {
-    $shortcutResult = Update-VSCodeShortcutComment -CodeExePath $codeExePath
+    $shortcutResult = Update-VSCodeShortcutTimestamp -CodeExePath $codeExePath
 }
 
 Write-Host "VS Code install dir: $resolvedInstallDir"
@@ -199,7 +192,7 @@ Write-Host "Square70x70Logo:     $($manifestResult.Square70)"
 
 if ($shortcutResult) {
     Write-Host "Shortcut path:       $($shortcutResult.ShortcutPath)"
-    Write-Host "Shortcut comment:    $($shortcutResult.NewComment)"
+    Write-Host "Shortcut refreshed:  $($shortcutResult.Refreshed)"
 }
 else {
     Write-Host "Shortcut refresh:    skipped"
